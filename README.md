@@ -2,11 +2,12 @@
 
 Application composition and transport layer for the refgraph package family.
 
-This initial scaffold binds the public package surface to the accepted `server-mvp/v1` contract and
-records the exact accepted `refgraph-core`, `refgraph-semantic`, and `refgraph-access` baselines. It
-contains contract types and machine-checkable surface declarations only. OAuth verification,
-project membership, durable server state, lower-package dependency composition, HTTP/MCP adapters,
-deployment, publication, and activation remain separately gated work.
+This package binds its public surface to the accepted `server-mvp/v1` contract and records the exact
+accepted `refgraph-core`, `refgraph-semantic`, and `refgraph-access` baselines. It includes the
+machine-checkable contract declarations and a provider-neutral authorization composition for the
+server authentication slice. Production OAuth and membership adapters, durable server state,
+lower-package dependency composition, HTTP/MCP adapters, deployment, publication, and activation
+remain separately gated work.
 
 ## Development
 
@@ -31,6 +32,23 @@ baseline SHAs are exported now so that later wiring cannot silently drift.
   external side-effect operation.
 
 The normative contract and decision record live in the refgraph orchestration repository.
+
+## Authorization composition
+
+`ServerAuthorizationService` composes caller-supplied ports for identity verification, Principal
+resolution, current project membership, role ceilings, current Namespace authorization, request
+budgets, protected audit admission, clocks, and identifiers. Each request re-verifies identity and
+re-reads current membership. Hidden membership and Namespace states share one external not-found
+shape, while internal protected audit records retain the specific reason.
+
+Private-read authorization admits its success audit record before returning a grant and fails closed
+when admission is unavailable. Mutation authorization returns an `auditIntent`; the eventual durable
+mutation adapter must persist that intent atomically with the mutation and idempotency result. Merely
+receiving an authorization grant does not satisfy that atomic persistence requirement.
+
+The package deliberately does not retain bearer tokens, select an OAuth provider, implement an
+authentication flow, or expose a network listener. Those responsibilities require separately
+accepted adapters and integration evidence.
 
 ## License
 

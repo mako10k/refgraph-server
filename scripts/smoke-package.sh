@@ -17,11 +17,15 @@ npm install \
 cd "$consumer_root"
 node --input-type=module <<'EOF'
 import {
+  FixedBudgetPolicy,
   HTTP_OPERATION_ROUTES,
   LOWER_PACKAGE_BASELINES,
   MCP_TOOL_CONTRACTS,
   OAUTH_SCOPES,
   SERVER_CONTRACT_VERSION,
+  SERVER_OPERATION_POLICIES,
+  ServerAuthorizationService,
+  StaticRolePermissionPolicy,
 } from '@mako10k/refgraph-server'
 
 if (SERVER_CONTRACT_VERSION !== 'server-mvp/v1') {
@@ -34,6 +38,18 @@ if (OAUTH_SCOPES.length !== 4) throw new Error('OAuth scope declaration is incom
 if (HTTP_OPERATION_ROUTES.length !== 10) throw new Error('HTTP route declaration is incomplete')
 if (Object.keys(MCP_TOOL_CONTRACTS).length !== 12) {
   throw new Error('MCP tool declaration is incomplete')
+}
+if (Object.keys(SERVER_OPERATION_POLICIES).length !== 12) {
+  throw new Error('server authorization policy declaration is incomplete')
+}
+for (const exportedConstructor of [
+  FixedBudgetPolicy,
+  ServerAuthorizationService,
+  StaticRolePermissionPolicy,
+]) {
+  if (typeof exportedConstructor !== 'function') {
+    throw new Error('server authorization composition export is unavailable')
+  }
 }
 EOF
 
