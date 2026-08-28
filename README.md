@@ -41,6 +41,10 @@ budgets, protected audit admission, clocks, and identifiers. Each request re-ver
 re-reads current membership. Hidden membership and Namespace states share one external not-found
 shape, while internal protected audit records retain the specific reason.
 
+Security-critical operation and budget metadata is deeply immutable at runtime. Adapter results are
+decoded at runtime as well as typed: only explicit `verified`, `active`, and `allowed` positive
+states are accepted, while unknown or malformed payloads fail closed as provider unavailability.
+
 Private-read authorization admits its success audit record before returning a grant and fails closed
 when admission is unavailable. Mutation authorization returns an `auditIntent`; the eventual durable
 mutation adapter must persist that intent atomically with the mutation and idempotency result. Merely

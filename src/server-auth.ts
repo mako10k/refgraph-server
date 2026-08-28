@@ -1,21 +1,21 @@
-import type {
-  OAuthScope,
-  RequestBudget,
-  RequestContext,
-  VerifiedAuthentication,
+import {
+  type OAuthScope,
+  type RequestBudget,
+  type RequestContext,
+  type VerifiedAuthentication,
 } from './contracts.js'
 
-export const NAMESPACE_PERMISSIONS = [
+export const NAMESPACE_PERMISSIONS = Object.freeze([
   'read',
   'write',
   'query',
   'manage_namespace',
   'manage_members',
-] as const
+] as const)
 
 export type NamespacePermission = (typeof NAMESPACE_PERMISSIONS)[number]
 
-export const SERVER_OPERATIONS = [
+export const SERVER_OPERATIONS = Object.freeze([
   'namespace_list',
   'namespace_create',
   'namespace_rename',
@@ -28,7 +28,7 @@ export const SERVER_OPERATIONS = [
   'thought_search',
   'thought_audit_text',
   'thought_audit_and_store',
-] as const
+] as const)
 
 export type ServerOperation = (typeof SERVER_OPERATIONS)[number]
 
@@ -42,92 +42,99 @@ export interface ServerOperationPolicy {
   readonly usesBudget: boolean
 }
 
-export const SERVER_OPERATION_POLICIES = {
-  namespace_list: {
+function freezeOperationPolicy(policy: ServerOperationPolicy): Readonly<ServerOperationPolicy> {
+  return Object.freeze({
+    ...policy,
+    namespacePermissions: Object.freeze([...policy.namespacePermissions]),
+  })
+}
+
+export const SERVER_OPERATION_POLICIES = Object.freeze({
+  namespace_list: freezeOperationPolicy({
     oauthScope: 'llmthink.read',
     namespacePermissions: [],
     requiresNamespace: false,
     effect: 'private_read',
     usesBudget: false,
-  },
-  namespace_create: {
+  }),
+  namespace_create: freezeOperationPolicy({
     oauthScope: 'llmthink.namespace.manage',
     namespacePermissions: ['manage_namespace'],
     requiresNamespace: true,
     effect: 'mutation',
     usesBudget: false,
-  },
-  namespace_rename: {
+  }),
+  namespace_rename: freezeOperationPolicy({
     oauthScope: 'llmthink.namespace.manage',
     namespacePermissions: ['manage_namespace'],
     requiresNamespace: true,
     effect: 'mutation',
     usesBudget: false,
-  },
-  namespace_renew: {
+  }),
+  namespace_renew: freezeOperationPolicy({
     oauthScope: 'llmthink.namespace.manage',
     namespacePermissions: ['manage_namespace'],
     requiresNamespace: true,
     effect: 'mutation',
     usesBudget: false,
-  },
-  namespace_promote: {
+  }),
+  namespace_promote: freezeOperationPolicy({
     oauthScope: 'llmthink.namespace.manage',
     namespacePermissions: ['manage_namespace'],
     requiresNamespace: true,
     effect: 'mutation',
     usesBudget: false,
-  },
-  project_membership_manage: {
+  }),
+  project_membership_manage: freezeOperationPolicy({
     oauthScope: 'llmthink.project.manage',
     namespacePermissions: ['manage_members'],
     requiresNamespace: true,
     effect: 'mutation',
     usesBudget: false,
-  },
-  thought_put: {
+  }),
+  thought_put: freezeOperationPolicy({
     oauthScope: 'llmthink.write',
     namespacePermissions: ['write'],
     requiresNamespace: true,
     effect: 'mutation',
     usesBudget: false,
-  },
-  thought_fetch: {
+  }),
+  thought_fetch: freezeOperationPolicy({
     oauthScope: 'llmthink.read',
     namespacePermissions: ['read'],
     requiresNamespace: true,
     effect: 'private_read',
     usesBudget: false,
-  },
-  thought_query: {
+  }),
+  thought_query: freezeOperationPolicy({
     oauthScope: 'llmthink.read',
     namespacePermissions: ['query', 'read'],
     requiresNamespace: true,
     effect: 'private_read',
     usesBudget: true,
-  },
-  thought_search: {
+  }),
+  thought_search: freezeOperationPolicy({
     oauthScope: 'llmthink.read',
     namespacePermissions: ['query', 'read'],
     requiresNamespace: true,
     effect: 'private_read',
     usesBudget: true,
-  },
-  thought_audit_text: {
+  }),
+  thought_audit_text: freezeOperationPolicy({
     oauthScope: 'llmthink.read',
     namespacePermissions: ['read'],
     requiresNamespace: true,
     effect: 'private_read',
     usesBudget: false,
-  },
-  thought_audit_and_store: {
+  }),
+  thought_audit_and_store: freezeOperationPolicy({
     oauthScope: 'llmthink.write',
     namespacePermissions: ['read', 'write'],
     requiresNamespace: true,
     effect: 'mutation',
     usesBudget: false,
-  },
-} as const satisfies Record<ServerOperation, ServerOperationPolicy>
+  }),
+} satisfies Record<ServerOperation, ServerOperationPolicy>)
 
 export interface IdentityVerificationRequest {
   readonly bearerToken: string
@@ -210,7 +217,7 @@ export interface NamespaceAuthorization<PrincipalId extends string> {
   }): Promise<NamespaceAuthorizationDecision>
 }
 
-export const REQUEST_BUDGET_FIELDS = [
+export const REQUEST_BUDGET_FIELDS = Object.freeze([
   'maxNamespaces',
   'maxThoughts',
   'maxContentBytes',
@@ -218,7 +225,7 @@ export const REQUEST_BUDGET_FIELDS = [
   'maxResults',
   'maxSearchCandidates',
   'maxOnDemandEmbeddings',
-] as const satisfies readonly (keyof RequestBudget)[]
+] as const satisfies readonly (keyof RequestBudget)[])
 
 export interface BudgetSelection {
   readonly policyVersion: string
@@ -485,8 +492,8 @@ export class ServerAuthorizationService<PrincipalId extends string, Role extends
     validateNonEmpty(config.expectedAudience, 'expectedAudience')
     validateNonEmpty(config.expectedResource, 'expectedResource')
     validateNonEmpty(config.serviceIdentity, 'serviceIdentity')
-    this.#config = config
-    this.#dependencies = dependencies
+    this.#config = Object.freeze({ ...config })
+    this.#dependencies = Object.freeze({ ...dependencies })
   }
 
   async authorizePrivateRead(
@@ -594,7 +601,11 @@ export class ServerAuthorizationService<PrincipalId extends string, Role extends
 
       let rolePermissions: ReadonlySet<NamespacePermission>
       try {
-        rolePermissions = this.#dependencies.rolePolicy.permissionsFor(membership.role)
+        const result = this.#dependencies.rolePolicy.permissionsFor(membership.role)
+        if (!(result instanceof Set) || ![...result].every(isNamespacePermission)) {
+          throw new TypeError('role policy returned invalid permissions')
+        }
+        rolePermissions = new Set(result)
       } catch {
         throw new ServerAuthError(UNAVAILABLE, 'role_policy_unavailable', requestId)
       }
@@ -711,7 +722,7 @@ export class ServerAuthorizationService<PrincipalId extends string, Role extends
     at: string,
     requestId: string,
   ): Promise<VerifiedAuthentication> {
-    let result: IdentityVerificationResult
+    let result: unknown
     try {
       result = await this.#dependencies.identityVerifier.verify({
         bearerToken,
@@ -724,18 +735,29 @@ export class ServerAuthorizationService<PrincipalId extends string, Role extends
       throw new ServerAuthError(UNAVAILABLE, 'identity_provider_unavailable', requestId)
     }
 
+    if (!isRecord(result)) {
+      throw new ServerAuthError(UNAVAILABLE, 'identity_provider_unavailable', requestId)
+    }
     if (result.state === 'unavailable') {
       throw new ServerAuthError(UNAVAILABLE, 'identity_provider_unavailable', requestId)
     }
     if (result.state === 'rejected') {
+      if (!isIdentityRejectionReason(result.reason)) {
+        throw new ServerAuthError(UNAVAILABLE, 'identity_provider_unavailable', requestId)
+      }
       throw new ServerAuthError(UNAUTHENTICATED, 'credential_rejected', requestId)
     }
-    const authentication = result.authentication
+    if (result.state !== 'verified') {
+      throw new ServerAuthError(UNAVAILABLE, 'identity_provider_unavailable', requestId)
+    }
+    const authentication = decodeVerifiedAuthentication(result.authentication)
 
+    if (authentication === undefined) {
+      throw new ServerAuthError(UNAVAILABLE, 'identity_provider_unavailable', requestId)
+    }
     if (
       authentication.issuer !== this.#config.expectedIssuer ||
       !authentication.audiences.includes(this.#config.expectedAudience) ||
-      authentication.subject.length === 0 ||
       !isFuture(authentication.expiresAt, at)
     ) {
       throw new ServerAuthError(UNAUTHENTICATED, 'credential_rejected', requestId)
@@ -771,10 +793,37 @@ export class ServerAuthorizationService<PrincipalId extends string, Role extends
     at: string,
     requestId: string,
   ): Promise<ProjectMembership<PrincipalId, Role>> {
+    let result: unknown
     try {
-      return await this.#dependencies.memberships.readCurrent({ projectId, principalId, at })
+      result = await this.#dependencies.memberships.readCurrent({ projectId, principalId, at })
     } catch {
       throw new ServerAuthError(UNAVAILABLE, 'membership_provider_unavailable', requestId)
+    }
+
+    if (!isRecord(result)) {
+      throw new ServerAuthError(UNAVAILABLE, 'membership_provider_unavailable', requestId)
+    }
+    if (result.state === 'hidden') {
+      if (!isHiddenMembershipReason(result.reason)) {
+        throw new ServerAuthError(UNAVAILABLE, 'membership_provider_unavailable', requestId)
+      }
+      return { state: 'hidden', reason: result.reason }
+    }
+    if (
+      result.state !== 'active' ||
+      !isBoundedOpaqueId(result.projectId) ||
+      !isBoundedOpaqueId(result.principalId) ||
+      !isBoundedOpaqueId(result.role) ||
+      !isBoundedOpaqueId(result.revision)
+    ) {
+      throw new ServerAuthError(UNAVAILABLE, 'membership_provider_unavailable', requestId)
+    }
+    return {
+      state: 'active',
+      projectId: result.projectId,
+      principalId: result.principalId as PrincipalId,
+      role: result.role as Role,
+      revision: result.revision,
     }
   }
 
@@ -786,8 +835,9 @@ export class ServerAuthorizationService<PrincipalId extends string, Role extends
     at: string,
     requestId: string,
   ): Promise<NamespaceAuthorizationDecision> {
+    let result: unknown
     try {
-      return await this.#dependencies.namespaces.authorizeCurrent({
+      result = await this.#dependencies.namespaces.authorizeCurrent({
         principalId,
         projectId,
         namespaceId,
@@ -796,6 +846,29 @@ export class ServerAuthorizationService<PrincipalId extends string, Role extends
       })
     } catch {
       throw new ServerAuthError(UNAVAILABLE, 'namespace_authorization_unavailable', requestId)
+    }
+
+    if (!isRecord(result)) {
+      throw new ServerAuthError(UNAVAILABLE, 'namespace_authorization_unavailable', requestId)
+    }
+    if (result.state === 'hidden') {
+      if (!isHiddenNamespaceReason(result.reason)) {
+        throw new ServerAuthError(UNAVAILABLE, 'namespace_authorization_unavailable', requestId)
+      }
+      return { state: 'hidden', reason: result.reason }
+    }
+    if (
+      result.state !== 'allowed' ||
+      !isBoundedOpaqueId(result.revision) ||
+      !Array.isArray(result.ancestorRevisions) ||
+      !result.ancestorRevisions.every(isBoundedOpaqueId)
+    ) {
+      throw new ServerAuthError(UNAVAILABLE, 'namespace_authorization_unavailable', requestId)
+    }
+    return {
+      state: 'allowed',
+      revision: result.revision,
+      ancestorRevisions: [...result.ancestorRevisions],
     }
   }
 
@@ -996,8 +1069,82 @@ export class StaticRolePermissionPolicy<Role extends string> implements RolePerm
   }
 
   permissionsFor(role: Role): ReadonlySet<NamespacePermission> {
-    return this.#permissions.get(role) ?? new Set()
+    return new Set(this.#permissions.get(role) ?? [])
   }
+}
+
+function decodeVerifiedAuthentication(value: unknown): VerifiedAuthentication | undefined {
+  if (
+    !isRecord(value) ||
+    !isBoundedOpaqueId(value.issuer) ||
+    !isBoundedOpaqueId(value.subject) ||
+    !Array.isArray(value.audiences) ||
+    !value.audiences.every(isBoundedOpaqueId) ||
+    !(value.scopes instanceof Set) ||
+    !isBoundedOpaqueId(value.expiresAt)
+  ) {
+    return undefined
+  }
+  const scopes = [...value.scopes]
+  if (!scopes.every(isOAuthScope)) return undefined
+  return {
+    issuer: value.issuer,
+    subject: value.subject,
+    audiences: [...value.audiences],
+    scopes: new Set(scopes),
+    expiresAt: value.expiresAt,
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isIdentityRejectionReason(value: unknown): value is IdentityRejectionReason {
+  return (
+    value === 'signature' ||
+    value === 'issuer' ||
+    value === 'audience' ||
+    value === 'resource' ||
+    value === 'expired' ||
+    value === 'not_yet_valid' ||
+    value === 'malformed'
+  )
+}
+
+function isHiddenMembershipReason(value: unknown): value is HiddenMembershipReason {
+  return value === 'absent' || value === 'revoked' || value === 'expired'
+}
+
+function isHiddenNamespaceReason(value: unknown): value is HiddenNamespaceReason {
+  return (
+    value === 'absent' ||
+    value === 'denied' ||
+    value === 'expired' ||
+    value === 'ancestor_expired' ||
+    value === 'tombstoned' ||
+    value === 'wrong_bound' ||
+    value === 'unreadable'
+  )
+}
+
+function isNamespacePermission(value: unknown): value is NamespacePermission {
+  return (
+    value === 'read' ||
+    value === 'write' ||
+    value === 'query' ||
+    value === 'manage_namespace' ||
+    value === 'manage_members'
+  )
+}
+
+function isOAuthScope(value: unknown): value is OAuthScope {
+  return (
+    value === 'llmthink.read' ||
+    value === 'llmthink.write' ||
+    value === 'llmthink.namespace.manage' ||
+    value === 'llmthink.project.manage'
+  )
 }
 
 function hasEveryPermission(
@@ -1017,8 +1164,8 @@ function operationPolicy(operation: unknown): ServerOperationPolicy | undefined 
   return SERVER_OPERATION_POLICIES[operation as ServerOperation]
 }
 
-function validateNonEmpty(value: string | undefined, field: string): asserts value is string {
-  if (value === undefined || value.length === 0) {
+function validateNonEmpty(value: unknown, field: string): asserts value is string {
+  if (typeof value !== 'string' || value.length === 0) {
     throw new TypeError(`${field} must be non-empty`)
   }
 }
@@ -1035,9 +1182,10 @@ function isFuture(candidate: string, at: string): boolean {
   return Number.isFinite(candidateTime) && Number.isFinite(atTime) && candidateTime > atTime
 }
 
-function isBoundedOpaqueId(value: string | undefined): value is string {
-  const bytes = value === undefined ? 0 : Buffer.byteLength(value, 'utf8')
-  if (value === undefined || bytes === 0 || bytes > 512) return false
+function isBoundedOpaqueId(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const bytes = Buffer.byteLength(value, 'utf8')
+  if (bytes === 0 || bytes > 512) return false
   for (const character of value) {
     const codePoint = character.codePointAt(0)
     if (codePoint !== undefined && (codePoint <= 0x1f || codePoint === 0x7f)) return false

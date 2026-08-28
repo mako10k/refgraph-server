@@ -22,6 +22,7 @@ import {
   LOWER_PACKAGE_BASELINES,
   MCP_TOOL_CONTRACTS,
   OAUTH_SCOPES,
+  REQUEST_BUDGET_FIELDS,
   SERVER_CONTRACT_VERSION,
   SERVER_OPERATION_POLICIES,
   ServerAuthorizationService,
@@ -41,6 +42,24 @@ if (Object.keys(MCP_TOOL_CONTRACTS).length !== 12) {
 }
 if (Object.keys(SERVER_OPERATION_POLICIES).length !== 12) {
   throw new Error('server authorization policy declaration is incomplete')
+}
+if (
+  !Object.isFrozen(SERVER_OPERATION_POLICIES) ||
+  !Object.values(SERVER_OPERATION_POLICIES).every(
+    (policy) => Object.isFrozen(policy) && Object.isFrozen(policy.namespacePermissions),
+  ) ||
+  !Object.isFrozen(REQUEST_BUDGET_FIELDS)
+) {
+  throw new Error('server authorization enforcement metadata is mutable')
+}
+let mutationRejected = false
+try {
+  SERVER_OPERATION_POLICIES.thought_fetch.requiresNamespace = false
+} catch {
+  mutationRejected = true
+}
+if (!mutationRejected || !SERVER_OPERATION_POLICIES.thought_fetch.requiresNamespace) {
+  throw new Error('server authorization policy accepted consumer mutation')
 }
 for (const exportedConstructor of [
   FixedBudgetPolicy,

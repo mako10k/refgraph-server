@@ -31,6 +31,8 @@ import {
   type RolePermissionPolicy,
   type ServerAuthClock,
   type ServerAuthIdGenerator,
+  type ServerAuthorizationConfig,
+  type ServerAuthorizationDependencies,
   type VerifiedAuthentication,
 } from '../src/index.js'
 
@@ -80,6 +82,7 @@ class FakeIds implements ServerAuthIdGenerator {
 class FakeIdentityVerifier implements IdentityVerifier {
   readonly calls: IdentityVerificationRequest[] = []
   mode: 'verified' | 'rejected' | 'unavailable' | 'throw' = 'verified'
+  resultOverride?: unknown
   authentication: VerifiedAuthentication = {
     issuer: 'https://issuer.example',
     subject: 'subject-1',
@@ -95,6 +98,9 @@ class FakeIdentityVerifier implements IdentityVerifier {
 
   verify(request: IdentityVerificationRequest): Promise<IdentityVerificationResult> {
     this.calls.push(request)
+    if (this.resultOverride !== undefined) {
+      return Promise.resolve(this.resultOverride as IdentityVerificationResult)
+    }
     if (this.mode === 'throw') return Promise.reject(new Error('identity provider unavailable'))
     if (this.mode === 'unavailable') return Promise.resolve({ state: 'unavailable' })
     if (this.mode === 'rejected') {
@@ -193,6 +199,8 @@ interface Fixture {
   readonly audit: FakeAuditJournal
   readonly alerts: FakeAlerts
   readonly rolePolicy: RolePermissionPolicy<Role>
+  readonly config: ServerAuthorizationConfig
+  readonly dependencies: ServerAuthorizationDependencies<PrincipalId, Role>
 }
 
 function fixture(
@@ -223,29 +231,39 @@ function fixture(
       ],
     ]),
   )
-  const service = new ServerAuthorizationService<PrincipalId, Role>(
-    {
-      expectedIssuer: 'https://issuer.example',
-      expectedAudience: 'refgraph-server',
-      expectedResource: 'https://refgraph.example',
-      serviceIdentity: 'refgraph-server-test',
-      maxBearerTokenBytes: 8_192,
-      requestTimeoutMs: 2_000,
-    },
-    {
-      identityVerifier: verifier,
-      principalDirectory: principals,
-      memberships,
-      rolePolicy,
-      namespaces,
-      budgets,
-      auditJournal: audit,
-      alerts,
-      clock: new FakeClock(),
-      ids: new FakeIds(),
-    },
-  )
-  return { service, verifier, principals, memberships, namespaces, audit, alerts, rolePolicy }
+  const config: ServerAuthorizationConfig = {
+    expectedIssuer: 'https://issuer.example',
+    expectedAudience: 'refgraph-server',
+    expectedResource: 'https://refgraph.example',
+    serviceIdentity: 'refgraph-server-test',
+    maxBearerTokenBytes: 8_192,
+    requestTimeoutMs: 2_000,
+  }
+  const dependencies: ServerAuthorizationDependencies<PrincipalId, Role> = {
+    identityVerifier: verifier,
+    principalDirectory: principals,
+    memberships,
+    rolePolicy,
+    namespaces,
+    budgets,
+    auditJournal: audit,
+    alerts,
+    clock: new FakeClock(),
+    ids: new FakeIds(),
+  }
+  const service = new ServerAuthorizationService<PrincipalId, Role>(config, dependencies)
+  return {
+    service,
+    verifier,
+    principals,
+    memberships,
+    namespaces,
+    audit,
+    alerts,
+    rolePolicy,
+    config,
+    dependencies,
+  }
 }
 
 function readRequest(operation: 'thought_fetch' | 'thought_query' = 'thought_fetch') {
@@ -288,6 +306,65 @@ async function externalEnvelope(action: Promise<unknown>) {
 describe('server authorization composition', () => {
   it('requires both query and read before indexed-search results can be materialized', () => {
     expect(SERVER_OPERATION_POLICIES.thought_search.namespacePermissions).toEqual(['query', 'read'])
+  })
+
+  it('deep-freezes every public value that is also used for authorization enforcement', () => {
+    expect(Object.isFrozen(SERVER_OPERATION_POLICIES)).toBe(true)
+    for (const policy of Object.values(SERVER_OPERATION_POLICIES)) {
+      expect(Object.isFrozen(policy)).toBe(true)
+      expect(Object.isFrozen(policy.namespacePermissions)).toBe(true)
+    }
+    expect(Object.isFrozen(REQUEST_BUDGET_FIELDS)).toBe(true)
+
+    const fetchPolicy = SERVER_OPERATION_POLICIES.thought_fetch as unknown as {
+      requiresNamespace: boolean
+      namespacePermissions: string[]
+    }
+    const budgetFields = REQUEST_BUDGET_FIELDS as unknown as string[]
+    expect(() => {
+      fetchPolicy.requiresNamespace = false
+    }).toThrow(TypeError)
+    expect(() => {
+      fetchPolicy.namespacePermissions.length = 0
+    }).toThrow(TypeError)
+    expect(() => {
+      budgetFields.length = 0
+    }).toThrow(TypeError)
+
+    expect(SERVER_OPERATION_POLICIES.thought_fetch.requiresNamespace).toBe(true)
+    expect(SERVER_OPERATION_POLICIES.thought_fetch.namespacePermissions).toEqual(['read'])
+    expect(REQUEST_BUDGET_FIELDS).toHaveLength(7)
+  })
+
+  it('does not expose mutable backing sets from the static role policy', () => {
+    const policy = new StaticRolePermissionPolicy<Role>(
+      new Map([['viewer', new Set<NamespacePermission>(['read'])]]),
+    )
+    const returned = policy.permissionsFor('viewer') as Set<NamespacePermission>
+
+    returned.add('write')
+
+    expect(policy.permissionsFor('viewer')).toEqual(new Set(['read']))
+  })
+
+  it('snapshots config and dependency references at construction', async () => {
+    const f = fixture()
+    const replacementMemberships = new FakeMembershipReader()
+    replacementMemberships.result = { state: 'hidden', reason: 'revoked' }
+    const mutableConfig = f.config as { expectedIssuer: string }
+    const mutableDependencies = f.dependencies as {
+      memberships: ProjectMembershipReader<PrincipalId, Role>
+    }
+
+    mutableConfig.expectedIssuer = 'https://attacker.example'
+    mutableDependencies.memberships = replacementMemberships
+
+    await expect(f.service.authorizePrivateRead(readRequest())).resolves.toMatchObject({
+      context: { principalId: 'principal_1' },
+    })
+    expect(f.verifier.calls[0]?.expectedIssuer).toBe('https://issuer.example')
+    expect(f.memberships.calls).toHaveLength(1)
+    expect(replacementMemberships.calls).toHaveLength(0)
   })
 
   it('verifies every request and derives the Principal without retaining the bearer token', async () => {
@@ -339,6 +416,94 @@ describe('server authorization composition', () => {
       expect(f.memberships.calls).toHaveLength(0)
       expect(f.namespaces.calls).toHaveLength(0)
     }
+  })
+
+  it('fails closed on unknown adapter discriminants at every authorization boundary', async () => {
+    const identityFixture = fixture()
+    identityFixture.verifier.resultOverride = {
+      state: 'cached',
+      authentication: identityFixture.verifier.authentication,
+    }
+    await expect(identityFixture.service.authorizePrivateRead(readRequest())).rejects.toMatchObject(
+      {
+        external: { status: 503, code: 'unavailable' },
+        internalReason: 'identity_provider_unavailable',
+      },
+    )
+    expect(identityFixture.principals.calls).toHaveLength(0)
+
+    const membershipFixture = fixture()
+    membershipFixture.memberships.result = {
+      state: 'cached',
+      projectId: 'project-1',
+      principalId: 'principal_1',
+      role: 'editor',
+      revision: 'membership-revision-1',
+    } as unknown as ProjectMembership<PrincipalId, Role>
+    await expect(
+      membershipFixture.service.authorizePrivateRead(readRequest()),
+    ).rejects.toMatchObject({
+      external: { status: 503, code: 'unavailable' },
+      internalReason: 'membership_provider_unavailable',
+    })
+    expect(membershipFixture.namespaces.calls).toHaveLength(0)
+
+    const namespaceFixture = fixture()
+    namespaceFixture.namespaces.result = {
+      state: 'cached',
+      revision: 'namespace-revision-1',
+      ancestorRevisions: ['ancestor-revision-1'],
+    } as unknown as NamespaceAuthorizationDecision
+    await expect(
+      namespaceFixture.service.authorizePrivateRead(readRequest()),
+    ).rejects.toMatchObject({
+      external: { status: 503, code: 'unavailable' },
+      internalReason: 'namespace_authorization_unavailable',
+    })
+  })
+
+  it('fails closed on malformed positive adapter payloads', async () => {
+    const identityFixture = fixture()
+    identityFixture.verifier.resultOverride = {
+      state: 'verified',
+      authentication: {
+        ...identityFixture.verifier.authentication,
+        scopes: ['llmthink.read'],
+      },
+    }
+    await expect(identityFixture.service.authorizePrivateRead(readRequest())).rejects.toMatchObject(
+      {
+        external: { status: 503, code: 'unavailable' },
+        internalReason: 'identity_provider_unavailable',
+      },
+    )
+
+    const membershipFixture = fixture()
+    membershipFixture.memberships.result = {
+      state: 'active',
+      projectId: 'project-1',
+      principalId: 'principal_1',
+      role: 'editor',
+    } as unknown as ProjectMembership<PrincipalId, Role>
+    await expect(
+      membershipFixture.service.authorizePrivateRead(readRequest()),
+    ).rejects.toMatchObject({
+      external: { status: 503, code: 'unavailable' },
+      internalReason: 'membership_provider_unavailable',
+    })
+
+    const namespaceFixture = fixture()
+    namespaceFixture.namespaces.result = {
+      state: 'allowed',
+      revision: 'namespace-revision-1',
+      ancestorRevisions: 'not-an-array',
+    } as unknown as NamespaceAuthorizationDecision
+    await expect(
+      namespaceFixture.service.authorizePrivateRead(readRequest()),
+    ).rejects.toMatchObject({
+      external: { status: 503, code: 'unavailable' },
+      internalReason: 'namespace_authorization_unavailable',
+    })
   })
 
   it('checks coarse OAuth scope before protected membership and namespace lookups', async () => {
